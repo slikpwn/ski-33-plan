@@ -9,10 +9,35 @@ const addD=(s,n)=>{const d=new Date(s+'T12:00');d.setDate(d.getDate()+n);return 
 const fmt=s=>new Date(s+'T12:00').toLocaleDateString('ru-RU',{day:'numeric',month:'short'});
 const TODAY=iso(new Date());
 function toast(t){const e=$('#status');e.textContent=t;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),1600)}
-async function put(b,k,v){try{S[b]??={};if(v===null)delete S[b][k];else S[b][k]=v;localStorage.setItem(KEY,JSON.stringify(S));toast('Сохранено')}catch(e){toast('Ошибка сохранения')}}
+const AUTH='ski33-auth-v1',FILE='ski33-data.json';
+let auth=(()=>{try{return JSON.parse(localStorage.getItem(AUTH))}catch(e){return null}})();
+const saveLocal=()=>localStorage.setItem(KEY,JSON.stringify(S));
+function merge(a,b){const o={days:{},metrics:{},settings:{}};for(const k of ['days','metrics','settings']){const x=a?.[k]||{},y=b?.[k]||{};
+ for(const id of new Set([...Object.keys(x),...Object.keys(y)])){const p=x[id],q=y[id];o[k][id]=!p?q:!q?p:((q._t||0)>(p._t||0)?q:p)}}return o}
+const live=b=>Object.fromEntries(Object.entries(b||{}).filter(([,v])=>v&&!v._del));
+function setSync(st,t){const b=$('#syncBtn');if(!b)return;b.dataset.s=st;$('#syncTxt').textContent=t}
+async function gh(path,opt={}){const r=await fetch('https://api.github.com'+path,{...opt,headers:{Authorization:'Bearer '+auth.token,Accept:'application/vnd.github+json',...(opt.body?{'Content-Type':'application/json'}:{})}});
+ if(r.status===401)throw new Error('auth');if(!r.ok)throw new Error('http '+r.status);return r.json()}
+async function pullRemote(){const g=await gh('/gists/'+auth.gist);const f=g.files[FILE];if(!f)return {};
+ const txt=f.truncated?await (await fetch(f.raw_url)).text():f.content;try{return JSON.parse(txt)}catch(e){return {}}}
+let pushT,busy=false,again=false;
+async function sync(render=true){if(!auth?.gist)return;if(busy){again=true;return}busy=true;setSync('busy','Синхронизация…');
+ try{const remote=await pullRemote();const m=merge(remote,S);const changed=JSON.stringify(m)!==JSON.stringify(remote);
+  const before=JSON.stringify(S);S=m;saveLocal();
+  if(changed)await gh('/gists/'+auth.gist,{method:'PATCH',body:JSON.stringify({files:{[FILE]:{content:JSON.stringify(S)}}})});
+  setSync('ok',auth.login||'Синхронизировано');if(render&&before!==JSON.stringify(S))renderAll()}
+ catch(e){setSync('err',e.message==='auth'?'Войти снова':'Нет связи')}
+ finally{busy=false;if(again){again=false;sync()}}}
+async function login(token){auth={token};const u=await gh('/user');auth.login=u.login;
+ let gist=null;for(let page=1;page<=5&&!gist;page++){const list=await gh(`/gists?per_page=100&page=${page}`);gist=list.find(g=>g.files&&g.files[FILE]);if(list.length<100)break}
+ if(!gist)gist=await gh('/gists',{method:'POST',body:JSON.stringify({description:'Конёк 3,3 км — данные плана (не удалять)',public:false,files:{[FILE]:{content:JSON.stringify(S)}}})});
+ auth.gist=gist.id;localStorage.setItem(AUTH,JSON.stringify(auth));await sync()}
+async function put(b,k,v){try{S[b]??={};S[b][k]=v===null?{_del:true,_t:Date.now()}:{...v,_t:Date.now()};saveLocal();toast('Сохранено');
+ if(auth?.gist){clearTimeout(pushT);pushT=setTimeout(()=>sync(false),700)}}catch(e){toast('Ошибка сохранения')}}
+function showLogin(){$('#login').hidden=false;$('#lerr').textContent='';setTimeout(()=>$('#tok').focus(),50)}
 const p7=()=>+S.settings.p7?.value||260;
 const watts=w=>{if(!w)return'';const f=p7()/260,r=x=>Math.round(x*f/5)*5;return `${r(w[0])}–${r(w[1])} Вт`};
-function allDays(){const out=[];PLAN.forEach(wk=>wk.days.forEach((d,i)=>{const date=addD(START,wk.n*7+i);const ov=S.days[date]||{};
+function allDays(){const out=[];PLAN.forEach(wk=>wk.days.forEach((d,i)=>{const date=addD(START,wk.n*7+i);const ov=live(S.days)[date]||{};
  out.push({date,wk,dow:i,...d,...(ov.plan||{}),log:ov.log||{}})}));return out}
 function zoneOf(d){return d.type==='erg'&&d.w&&!(S.days[d.date]?.plan?.zone)?watts(d.w)+(d.zone?' · '+d.zone:''):d.zone}
 function card(d){const st=d.log.status;const b=st==='done'?'<span class="badge done">Выполнено</span>':st==='skip'?'<span class="badge skip">Пропуск</span>':st==='mod'?'<span class="badge">Изменено</span>':'';
@@ -35,7 +60,7 @@ function renderToday(){const ds=allDays();const i=ds.findIndex(d=>d.date===TODAY
 function renderPlan(){const ds=allDays();$('#tab-plan').innerHTML=PLAN.map(wk=>{const w=ds.filter(d=>d.wk===wk);const dn=w.filter(d=>d.log.status==='done').length;
  return `<div class="week"><h3>Неделя ${wk.n} · ${esc(wk.name)} <span>${fmt(w[0].date)}–${fmt(w[6].date)} · ${dn}/7</span></h3><div class="wdays">${w.map(card).join('')}</div></div>`}).join('')}
 let chart;
-function renderMetrics(){const m=S.metrics[TODAY]||{};const rows=Object.keys(S.metrics).sort().reverse();
+function renderMetrics(){const m=S.metrics[TODAY]||{};const MT=live(S.metrics);const rows=Object.keys(MT).sort().reverse();
  $('#tab-metrics').innerHTML=`<h2>Утро, ${fmt(TODAY)}</h2><div class="card"><div class="f3">
  <div><label>ЧСС покоя</label><input id="m_rhr" type="number" value="${m.rhr??''}"></div><div><label>ВСР за ночь, мс</label><input id="m_hrv" type="number" value="${m.hrv??''}"></div><div><label>ВСР 7 дней, мс</label><input id="m_hrv7" type="number" value="${m.hrv7??''}"></div>
  <div><label>Training Readiness</label><input id="m_ready" type="number" value="${m.ready??''}"></div><div><label>Сон, ч</label><input id="m_sleep" type="number" step="0.1" value="${m.sleep??''}"></div><div><label>Средняя ЧСС ночью</label><input id="m_night" type="number" value="${m.night??''}"></div>
@@ -47,15 +72,18 @@ function renderMetrics(){const m=S.metrics[TODAY]||{};const rows=Object.keys(S.m
  ${rows.map(k=>{const x=S.metrics[k];return `<tr><td>${fmt(k)}</td><td>${x.rhr??'—'}</td><td>${x.hrv??'—'}</td><td>${x.hrv7??'—'}</td><td>${x.ready??'—'}</td><td>${x.sleep??'—'}</td><td>${x.kg??'—'}</td><td>${readiness(x).t.split(':')[0]}</td></tr>`}).join('')||'<tr><td colspan="8" class="mut">Пока нет записей</td></tr>'}</table></div>`;
  $('#saveM').onclick=async()=>{const n=id=>{const v=$('#m_'+id).value;return v===''?null:+v};const v={rhr:n('rhr'),hrv:n('hrv'),hrv7:n('hrv7'),ready:n('ready'),sleep:n('sleep'),night:n('night'),kg:n('kg'),feel:n('feel'),legs:$('#m_legs').value,ill:$('#m_ill').checked};
   S.metrics[TODAY]=v;await put('metrics',TODAY,v);renderAll()};
- const ks=Object.keys(S.metrics).sort();if(chart)chart.destroy();if(window.Chart)chart=new Chart($('#ch'),{type:'line',data:{labels:ks.map(fmt),datasets:[
+ const ks=Object.keys(MT).sort();if(chart)chart.destroy();if(window.Chart)chart=new Chart($('#ch'),{type:'line',data:{labels:ks.map(fmt),datasets:[
   {label:'ЧСС покоя',data:ks.map(k=>S.metrics[k].rhr),borderColor:'#ff6b6b',tension:.35,spanGaps:true},{label:'ВСР ночь',data:ks.map(k=>S.metrics[k].hrv),borderColor:'#7cc8ff',tension:.35,spanGaps:true},{label:'ВСР 7 дней',data:ks.map(k=>S.metrics[k].hrv7),borderColor:'#ffffff',tension:.35,spanGaps:true}]},options:{plugins:{legend:{position:'bottom',labels:{color:'rgba(255,255,255,.8)'}}},scales:{x:{ticks:{color:'rgba(255,255,255,.6)'},grid:{color:'rgba(255,255,255,.08)'}},y:{ticks:{color:'rgba(255,255,255,.6)'},grid:{color:'rgba(255,255,255,.08)'}}}}})}
 function renderSettings(){$('#tab-settings').innerHTML=`<h2>Параметры</h2><div class="card"><div class="f2">
  <div><label>P7 по тесту 7 мин, Вт</label><input id="s_p7" type="number" value="${p7()}"></div><div><label>Обычная ЧСС покоя</label><input id="s_rhr" type="number" value="${S.settings.rhrBase?.value||47}"></div></div>
  <p class="mut">Все ватты SkiErg пересчитываются как база × P7 / 260 с округлением до 5 Вт. Damper 3–5, drag factor 110–130.</p>
  <div class="btns"><button class="btn" id="saveS">Сохранить</button></div></div>
+ <h2>Аккаунт</h2><div class="card">${auth?.gist?`<p class="mut">Вход выполнен: <b>${esc(auth.login)}</b>. Данные синхронизируются через секретный gist на GitHub.</p><div class="btns"><button class="btn ghost" id="logout" type="button">Выйти на этом устройстве</button><button class="btn" id="syncNow" type="button">Синхронизировать</button></div>`:`<p class="mut">Сейчас данные хранятся только на этом устройстве.</p><div class="btns"><button class="btn" id="toLogin" type="button">Войти через GitHub</button></div>`}</div>
  <h2>Резервная копия</h2><div class="card"><p class="mut">Данные хранятся только в этом браузере. Для переноса на другое устройство скачай файл и загрузи его там.</p><div class="btns"><label class="btn ghost file">Загрузить JSON<input id="imp" type="file" accept="application/json" hidden></label><a class="btn ghost" id="exp" download="ski-plan-backup.json">Скачать JSON</a></div></div>
  <h2>Зоны ЧСС (макс 195)</h2><div class="card tblw"><table><tr><th>Зона</th><th>ЧСС</th></tr><tr><td>Z1</td><td>107–140</td></tr><tr><td>Z2</td><td>141–159</td></tr><tr><td>Z3</td><td>160–169</td></tr><tr><td>Z4</td><td>170–179</td></tr><tr><td>Z5</td><td>180–195</td></tr></table></div>`;
- $('#imp').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());S={days:d.days||{},metrics:d.metrics||{},settings:d.settings||{}};localStorage.setItem(KEY,JSON.stringify(S));toast('Данные загружены');renderAll()}catch(_){toast('Не удалось прочитать файл')}};
+ if($('#logout'))$('#logout').onclick=()=>{localStorage.removeItem(AUTH);auth={skip:true};localStorage.setItem(AUTH,JSON.stringify(auth));setSync('','Локально');renderAll();toast('Вы вышли')};
+ if($('#syncNow'))$('#syncNow').onclick=()=>sync();if($('#toLogin'))$('#toLogin').onclick=showLogin;
+ $('#imp').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());const now=Date.now(),st=o=>Object.fromEntries(Object.entries(o||{}).map(([k,v])=>[k,{...v,_t:now}]));S={days:st(d.days),metrics:st(d.metrics),settings:st(d.settings)};saveLocal();if(auth?.gist)sync(false);toast('Данные загружены');renderAll()}catch(_){toast('Не удалось прочитать файл')}};
  $('#exp').href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(S,null,1));
  $('#saveS').onclick=async()=>{S.settings.p7={value:+$('#s_p7').value||260};S.settings.rhrBase={value:+$('#s_rhr').value||47};await put('settings','p7',S.settings.p7);await put('settings','rhrBase',S.settings.rhrBase);renderAll()}}
 function openDay(date){const d=allDays().find(x=>x.date===date);const L=d.log;const f=$('#dlgForm');
@@ -80,5 +108,12 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-tab],[data
  if(t.classList.contains('day'))return openDay(t.dataset.date);const tab=t.dataset.tab||t.dataset.go;
  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
  document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!=='tab-'+tab)});
+$('#lgo').onclick=async()=>{const t=$('#tok').value.trim();if(!t)return;$('#lgo').textContent='Проверяю…';
+ try{await login(t);$('#login').hidden=true;toast('Вход выполнен');renderAll()}catch(e){auth=null;localStorage.removeItem(AUTH);$('#lerr').textContent=e.message==='auth'?'Ключ не подошёл. Проверь, что отмечено право gist.':'Не удалось связаться с GitHub. Попробуй ещё раз.'}
+ $('#lgo').textContent='Войти'};
+$('#lskip').onclick=()=>{$('#login').hidden=true;localStorage.setItem(AUTH,JSON.stringify({skip:true}));auth={skip:true};setSync('','Локально')};
+$('#syncBtn').onclick=()=>auth?.gist?sync():showLogin();
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')sync()});
 (async()=>{S=load();
- S.days??={};S.metrics??={};S.settings??={};renderAll()})();
+ S.days??={};S.metrics??={};S.settings??={};renderAll();
+ if(auth?.gist){setSync('ok',auth.login);sync()}else if(!auth?.skip)showLogin();else setSync('','Локально')})();
